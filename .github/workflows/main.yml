@@ -17,7 +17,8 @@ jobs:
 
       - name: Download InstallAssistant.pkg
         run: |
-          U1="https://swcdn.apple.com/content/downloads/57/06/142-52990-A_M5PDCSKEVA/zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
+          curl -fL -A "Software%20Update (unknown version) CFNetwork/1408.0.4 Darwin/22.5.0" -O "https://swcdn.apple.com/content/downloads/57/06/142-52990-A_M5PDCSKEVA/zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
+          ls -lh InstallAssistant.pkg
 
       - name: Extract SharedSupport.dmg in-place
         run: |
