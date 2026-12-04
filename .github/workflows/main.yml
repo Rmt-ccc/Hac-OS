@@ -1,1 +1,8 @@
+on: workflow_dispatch
 
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - run: brew install mist-cli
+      - run: mist list installer
