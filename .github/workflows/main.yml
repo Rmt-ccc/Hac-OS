@@ -17,7 +17,7 @@ jobs:
 
       - name: Download InstallAssistant.pkg
         run: |
-          U1="https://apple.com"
+          U1="https://swcdn.apple.com/content/downloads/57/06/142-52990-A_M5PDCSKEVA/zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
           U2="142-52990-A_M5PDCSKEVA/zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
           curl -O "${U1}${U2}"
 
