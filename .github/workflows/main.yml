@@ -1,27 +1,61 @@
 on: workflow_dispatch
 
-permissions:
-  contents: write
-
 jobs:
-  build:
-    runs-on: macos-latest
+  upload-macos:
+    runs-on: ubuntu-latest
     steps:
-      - name: Install Mist CLI
-        run: brew install mist-cli
-
-      - name: Download macOS 27.2.1 DMG
-        run: sudo mist download installer "26B131" image --output-directory ./output
-
-      - name: Split DMG for GitHub Releases
-        run: |
-          mkdir -p ./release_files
-          split -b 1900M -d ./output/*.dmg ./release_files/macOS_27.2.1_26B131.dmg.part_
-          sudo rm -rf ./output
-
-      - name: Upload to GitHub Releases
-        uses: softprops/action-gh-release@v2
+      - name: Maximize disk space
+        uses: easimon/maximize-build-space@master
         with:
-          tag_name: v27.2.1-26B131
-          name: macOS 27.2.1 (26B131) DMG
-          files: ./release_files/*
+          root-reserve-mb: 2048
+          temp-reserve-mb: 100
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Download InstallAssistant.pkg
+        run: |
+          U1="https://apple.com"
+          U2="142-52990-A_M5PDCSKEVA/zkg1s5t3ro2xe0lskvh7wyyc6cf37j4i4f/InstallAssistant.pkg"
+          curl -O "${U1}${U2}"
+
+      - name: Extract SharedSupport.dmg in-place
+        run: |
+          python3 -c '
+          import os, struct, zlib, xml.etree.ElementTree as ET
+          with open("InstallAssistant.pkg", "r+b") as f:
+              magic, hdr_size, ver, toc_comp, toc_uncomp, cksum = struct.unpack(">4sHHQQI", f.read(28))
+              f.seek(hdr_size)
+              toc = ET.fromstring(zlib.decompress(f.read(toc_comp)))
+              target = max(toc.findall(".//file"), key=lambda x: int(x.find("data/length").text) if x.find("data/length") is not None else 0)
+              offset = int(target.find("data/offset").text)
+              length = int(target.find("data/length").text)
+              start = hdr_size + toc_comp + offset
+              chunk_size = 100 * 1024 * 1024
+              with open("SharedSupport.dmg", "wb") as out:
+                  out.truncate(length)
+                  pos = length
+                  while pos > 0:
+                      read_len = min(chunk_size, pos)
+                      pos -= read_len
+                      f.seek(start + pos)
+                      data = f.read(read_len)
+                      out.seek(pos)
+                      out.write(data)
+                      f.truncate(start + pos)
+                      f.flush()
+                      os.fsync(f.fileno())
+          '
+          rm -f InstallAssistant.pkg
+
+      - name: Upload to Internet Archive
+        env:
+          ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
+          SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
+        run: |
+          pip install internetarchive
+          mkdir -p ~/.config/internetarchive
+          printf "[s3]\naccess = %s\nsecret = %s\n" "$ACCESS_KEY" "$SECRET_KEY" > ~/.config/internetarchive/ia.ini
+          ia upload kleitedd-ss-2721 SharedSupport.dmg --metadata="mediatype:software" --metadata="title:SharedSupport 27.2.1"
