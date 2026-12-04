@@ -1,8 +1,27 @@
 on: workflow_dispatch
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
     steps:
-      - run: brew install mist-cli
-      - run: mist list installer
+      - name: Install Mist CLI
+        run: brew install mist-cli
+
+      - name: Download macOS 27.2.1 DMG
+        run: sudo mist download installer "26B131" image --output-directory ./output
+
+      - name: Split DMG for GitHub Releases
+        run: |
+          mkdir -p ./release_files
+          split -b 1900M -d ./output/*.dmg ./release_files/macOS_27.2.1_26B131.dmg.part_
+          rm -rf ./output
+
+      - name: Upload to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v27.2.1-26B131
+          name: macOS 27.2.1 (26B131) DMG
+          files: ./release_files/*
