@@ -17,7 +17,7 @@ jobs:
         run: |
           mkdir -p ./release_files
           split -b 1900M -d ./output/*.dmg ./release_files/macOS_27.2.1_26B131.dmg.part_
-          rm -rf ./output
+          sudo rm -rf ./output
 
       - name: Upload to GitHub Releases
         uses: softprops/action-gh-release@v2
