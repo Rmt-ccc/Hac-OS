@@ -1,0 +1,142 @@
+name: AI Extract macOS 27 DMG
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  analyze-and-extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          temp-reserve-mb: 100
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Setup Ollama
+        uses: ai-action/setup-ollama@v2
+
+      - name: Install tools and pull model
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y 7zip zip unzip
+          ollama serve >/dev/null 2>&1 &
+          sleep 5
+          ollama pull qwen2.5-coder:3b
+
+      - name: Download SharedSupport.dmg
+        run: |
+          P="https://"
+          D="archive.org"
+          F="/download/kleitedd-ss-2721/SharedSupport.dmg"
+          curl -fL -o SharedSupport.dmg "${P}${D}${F}"
+
+      - name: Extract inner payload zip
+        run: |
+          7zz l -slt SharedSupport.dmg > outer_list.txt
+          INNER_ZIP=$(python3 -c '
+          path, size, best_path, best_size = None, 0, "", 0
+          with open("outer_list.txt", "r", errors="ignore") as f:
+              for line in f:
+                  line = line.strip()
+                  if line.startswith("Path = "):
+                      path = line[7:]
+                  elif line.startswith("Size = "):
+                      size = int(line[7:]) if line[7:].isdigit() else 0
+                  elif line == "" and path:
+                      if path.endswith(".zip") and size > best_size:
+                          best_size = size
+                          best_path = path
+                      path, size = None, 0
+          print(best_path)
+          ')
+          echo "Inner zip: $INNER_ZIP"
+          if [ -n "$INNER_ZIP" ]; then
+            7zz e SharedSupport.dmg "$INNER_ZIP" -o. -aoa
+            rm -f SharedSupport.dmg
+            mv "$(basename "$INNER_ZIP")" payload.zip
+          else
+            mv SharedSupport.dmg payload.zip
+          fi
+          ls -lh payload.zip
+
+      - name: AI file selection
+        run: |
+          ollama serve >/dev/null 2>&1 &
+          sleep 3
+          7zz l -slt payload.zip > raw_list.txt
+          python3 -c '
+          import subprocess
+
+          entries = []
+          path, size = None, 0
+          with open("raw_list.txt", "r", errors="ignore") as f:
+              for line in f:
+                  line = line.strip()
+                  if line.startswith("Path = "):
+                      path = line[7:]
+                  elif line.startswith("Size = "):
+                      size = int(line[7:]) if line[7:].isdigit() else 0
+                  elif line == "" and path:
+                      if 0 < size <= 900 * 1024 * 1024:
+                          entries.append((size, path))
+                      path, size = None, 0
+
+          entries.sort(reverse=True)
+          summary_text = "\n".join([f"{s // 1024}KB | {p}" for s, p in entries[:150]])
+
+          prompt = (
+              "You are a macOS internals expert. Below is a list of files inside macOS 27 archive (Size | Path).\n"
+              "Select the most important core files, boot images, kernels, frameworks, or key assets so their total size stays under 950MB.\n"
+              "Output ONLY the exact file paths, one per line. No markdown, no sizes, no explanations.\n\n"
+              + summary_text
+          )
+
+          res = subprocess.run(["ollama", "run", "qwen2.5-coder:3b", prompt], capture_output=True, text=True)
+          selected = [line.strip().strip("`-* ") for line in res.stdout.splitlines() if line.strip()]
+
+          size_map = {p: s for s, p in entries}
+          final_paths = []
+          total = 0
+          limit = 950 * 1024 * 1024
+          for p in selected:
+              if p in size_map and total + size_map[p] <= limit:
+                  final_paths.append(p)
+                  total += size_map[p]
+
+          if not final_paths:
+              for s, p in entries:
+                  if total + s <= limit:
+                      final_paths.append(p)
+                      total += s
+
+          with open("selected_files.txt", "w") as out:
+              out.write("\n".join(final_paths) + "\n")
+          print(f"Selected {len(final_paths)} files, ~{total // (1024*1024)} MB")
+          '
+          cat selected_files.txt
+
+      - name: Extract and zip selected files
+        run: |
+          mkdir -p extracted
+          7zz x payload.zip @selected_files.txt -o./extracted -aoa || true
+          rm -f payload.zip
+          cp selected_files.txt ./extracted/
+          cd extracted
+          zip -r ../extracted_macos27.zip .
+          cd ..
+          ls -lh extracted_macos27.zip
+
+      - name: Upload ZIP to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ai-extract-v27.2.1
+          name: AI Extracted macOS 27.2.1 (Under 1GB)
+          files: extracted_macos27.zip
