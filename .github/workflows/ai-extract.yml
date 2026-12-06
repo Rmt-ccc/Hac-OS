@@ -20,13 +20,21 @@ jobs:
           remove-codeql: 'true'
           remove-docker-images: 'true'
 
-      - name: Setup Ollama
-        uses: ai-action/setup-ollama@v2
-
-      - name: Install tools and pull model
+      - name: Install tools and Ollama in workspace
         run: |
           sudo apt-get update
-          sudo apt-get install -y 7zip zip unzip
+          sudo apt-get install -y --no-install-recommends p7zip-full zip unzip zstd
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          mkdir -p ./ollama_bin ./ollama_models
+          P="https://"
+          H="github.com"
+          R="/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst"
+          curl -fL "${P}${H}${R}" -o ollama.tar.zst
+          tar --use-compress-program=unzstd -xf ollama.tar.zst -C ./ollama_bin
+          rm -f ollama.tar.zst
+          export PATH="$PWD/ollama_bin/bin:$PATH"
+          export OLLAMA_MODELS="$PWD/ollama_models"
           ollama serve >/dev/null 2>&1 &
           sleep 5
           ollama pull qwen2.5-coder:3b
@@ -40,7 +48,7 @@ jobs:
 
       - name: Extract inner payload zip
         run: |
-          7zz l -slt SharedSupport.dmg > outer_list.txt
+          7z l -slt SharedSupport.dmg > outer_list.txt
           INNER_ZIP=$(python3 -c '
           path, size, best_path, best_size = None, 0, "", 0
           with open("outer_list.txt", "r", errors="ignore") as f:
@@ -59,7 +67,7 @@ jobs:
           ')
           echo "Inner zip: $INNER_ZIP"
           if [ -n "$INNER_ZIP" ]; then
-            7zz e SharedSupport.dmg "$INNER_ZIP" -o. -aoa
+            7z e SharedSupport.dmg "$INNER_ZIP" -o. -aoa
             rm -f SharedSupport.dmg
             mv "$(basename "$INNER_ZIP")" payload.zip
           else
@@ -69,9 +77,11 @@ jobs:
 
       - name: AI file selection
         run: |
+          export PATH="$PWD/ollama_bin/bin:$PATH"
+          export OLLAMA_MODELS="$PWD/ollama_models"
           ollama serve >/dev/null 2>&1 &
-          sleep 3
-          7zz l -slt payload.zip > raw_list.txt
+          sleep 5
+          7z l -slt payload.zip > raw_list.txt
           python3 -c '
           import subprocess
 
@@ -122,11 +132,12 @@ jobs:
           print(f"Selected {len(final_paths)} files, ~{total // (1024*1024)} MB")
           '
           cat selected_files.txt
+          rm -rf ./ollama_bin ./ollama_models
 
       - name: Extract and zip selected files
         run: |
           mkdir -p extracted
-          7zz x payload.zip @selected_files.txt -o./extracted -aoa || true
+          7z x payload.zip @selected_files.txt -o./extracted -aoa || true
           rm -f payload.zip
           cp selected_files.txt ./extracted/
           cd extracted
@@ -135,7 +146,7 @@ jobs:
           ls -lh extracted_macos27.zip
 
       - name: Upload ZIP to GitHub Releases
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ai-extract-v27.2.1
           name: AI Extracted macOS 27.2.1 (Under 1GB)
