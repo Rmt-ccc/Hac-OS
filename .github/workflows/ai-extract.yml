@@ -27,6 +27,8 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
           mkdir -p ./ollama_bin ./ollama_models ./tmp
+          export TMPDIR="$PWD/tmp"
+          export TEMP="$PWD/tmp"
           P="https://"
           H="github.com"
           R="/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst"
@@ -35,7 +37,6 @@ jobs:
           rm -f ollama.tar.zst
           export PATH="$PWD/ollama_bin/bin:$PATH"
           export OLLAMA_MODELS="$PWD/ollama_models"
-          export TMPDIR="$PWD/tmp"
           ollama serve >/dev/null 2>&1 &
           sleep 5
           ollama pull qwen2.5-coder:3b
@@ -46,13 +47,14 @@ jobs:
           D="archive.org"
           F="/download/kleitedd-ss-2721/SharedSupport.dmg"
           curl -fL -o SharedSupport.dmg "${P}${D}${F}"
+          ls -lh SharedSupport.dmg
 
       - name: Extract inner payload zip safely
         run: |
           mkdir -p ./tmp ./mnt_hfs
           export TMPDIR="$PWD/tmp"
           export TEMP="$PWD/tmp"
-          7z e SharedSupport.dmg "*.hfs" -o. -aoa
+          7z e -tUDIF SharedSupport.dmg "*.hfs" -o. -aoa
           rm -f SharedSupport.dmg
           HFS_FILE=$(ls -S *.hfs | head -n 1)
           sudo mount -t hfsplus -o loop,ro "$HFS_FILE" ./mnt_hfs
@@ -73,7 +75,6 @@ jobs:
 
       - name: AI file selection
         run: |
-          mkdir -p ./tmp
           export TMPDIR="$PWD/tmp"
           export TEMP="$PWD/tmp"
           export PATH="$PWD/ollama_bin/bin:$PATH"
@@ -131,12 +132,13 @@ jobs:
           print(f"Selected {len(final_paths)} files, ~{total // (1024*1024)} MB")
           '
           cat selected_files.txt
-          rm -rf ./ollama_bin ./ollama_models ./tmp/*
+          rm -rf ./ollama_bin ./ollama_models
 
       - name: Extract and zip selected files
         run: |
-          mkdir -p extracted ./tmp
           export TMPDIR="$PWD/tmp"
+          export TEMP="$PWD/tmp"
+          mkdir -p extracted
           7z x payload.zip @selected_files.txt -o./extracted -aoa || true
           rm -f payload.zip
           cp selected_files.txt ./extracted/
@@ -151,3 +153,4 @@ jobs:
           tag_name: ai-extract-v27.2.1
           name: AI Extracted macOS 27.2.1 (Under 1GB)
           files: extracted_macos27.zip
+          overwriteFiles: true
