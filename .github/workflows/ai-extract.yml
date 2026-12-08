@@ -23,10 +23,10 @@ jobs:
       - name: Install tools and Ollama in workspace
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends p7zip-full zip unzip zstd
+          sudo apt-get install -y --no-install-recommends p7zip-full zip unzip zstd hfsprogs
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
-          mkdir -p ./ollama_bin ./ollama_models
+          mkdir -p ./ollama_bin ./ollama_models ./tmp
           P="https://"
           H="github.com"
           R="/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst"
@@ -35,6 +35,7 @@ jobs:
           rm -f ollama.tar.zst
           export PATH="$PWD/ollama_bin/bin:$PATH"
           export OLLAMA_MODELS="$PWD/ollama_models"
+          export TMPDIR="$PWD/tmp"
           ollama serve >/dev/null 2>&1 &
           sleep 5
           ollama pull qwen2.5-coder:3b
@@ -46,37 +47,35 @@ jobs:
           F="/download/kleitedd-ss-2721/SharedSupport.dmg"
           curl -fL -o SharedSupport.dmg "${P}${D}${F}"
 
-      - name: Extract inner payload zip
+      - name: Extract inner payload zip safely
         run: |
-          7z l -slt SharedSupport.dmg > outer_list.txt
-          INNER_ZIP=$(python3 -c '
-          path, size, best_path, best_size = None, 0, "", 0
-          with open("outer_list.txt", "r", errors="ignore") as f:
-              for line in f:
-                  line = line.strip()
-                  if line.startswith("Path = "):
-                      path = line[7:]
-                  elif line.startswith("Size = "):
-                      size = int(line[7:]) if line[7:].isdigit() else 0
-                  elif line == "" and path:
-                      if path.endswith(".zip") and size > best_size:
-                          best_size = size
-                          best_path = path
-                      path, size = None, 0
-          print(best_path)
-          ')
+          mkdir -p ./tmp ./mnt_hfs
+          export TMPDIR="$PWD/tmp"
+          export TEMP="$PWD/tmp"
+          7z e SharedSupport.dmg "*.hfs" -o. -aoa
+          rm -f SharedSupport.dmg
+          HFS_FILE=$(ls -S *.hfs | head -n 1)
+          sudo mount -t hfsplus -o loop,ro "$HFS_FILE" ./mnt_hfs
+          INNER_ZIP=$(sudo find ./mnt_hfs -type f -name "*.zip" -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
           echo "Inner zip: $INNER_ZIP"
           if [ -n "$INNER_ZIP" ]; then
-            7z e SharedSupport.dmg "$INNER_ZIP" -o. -aoa
-            rm -f SharedSupport.dmg
-            mv "$(basename "$INNER_ZIP")" payload.zip
+            sudo cp "$INNER_ZIP" ./payload.zip
+            sudo chown $USER:$USER ./payload.zip
           else
-            mv SharedSupport.dmg payload.zip
+            BIGGEST=$(sudo find ./mnt_hfs -type f -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
+            sudo cp "$BIGGEST" ./payload.zip
+            sudo chown $USER:$USER ./payload.zip
           fi
+          sudo umount ./mnt_hfs
+          rm -f *.hfs
+          rm -rf ./tmp/*
           ls -lh payload.zip
 
       - name: AI file selection
         run: |
+          mkdir -p ./tmp
+          export TMPDIR="$PWD/tmp"
+          export TEMP="$PWD/tmp"
           export PATH="$PWD/ollama_bin/bin:$PATH"
           export OLLAMA_MODELS="$PWD/ollama_models"
           ollama serve >/dev/null 2>&1 &
@@ -132,11 +131,12 @@ jobs:
           print(f"Selected {len(final_paths)} files, ~{total // (1024*1024)} MB")
           '
           cat selected_files.txt
-          rm -rf ./ollama_bin ./ollama_models
+          rm -rf ./ollama_bin ./ollama_models ./tmp/*
 
       - name: Extract and zip selected files
         run: |
-          mkdir -p extracted
+          mkdir -p extracted ./tmp
+          export TMPDIR="$PWD/tmp"
           7z x payload.zip @selected_files.txt -o./extracted -aoa || true
           rm -f payload.zip
           cp selected_files.txt ./extracted/
