@@ -20,44 +20,83 @@ jobs:
           remove-codeql: 'true'
           remove-docker-images: 'true'
 
-      - name: Install tools and Ollama in workspace
+      - name: Install specialized tools and Ollama
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends p7zip-full zip unzip zstd hfsprogs
+          sudo apt-get install -y --no-install-recommends hfsprogs dmg2img zip zstd xz-utils util-linux jq
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
-          mkdir -p ./ollama_bin ./ollama_models ./tmp
+          mkdir -p ./tools ./ollama_bin ./ollama_models ./tmp
           export TMPDIR="$PWD/tmp"
           export TEMP="$PWD/tmp"
+
           P="https://"
-          H="github.com"
-          R="/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst"
-          curl -fL "${P}${H}${R}" -o ollama.tar.zst
+          SUB="api"
+          D1="github.com"
+          U1="/repos/ip7z/7zip/releases/latest"
+          Z7_URL=$(curl -fsSL "${P}${SUB}.${D1}${U1}" | jq -r '.assets[] | select(.name | test("linux-x64\\.tar\\.xz$")) | .browser_download_url' | head -n 1 || true)
+          if [ -n "$Z7_URL" ]; then
+            curl -fL "$Z7_URL" -o 7z.tar.xz
+            tar -xf 7z.tar.xz -C ./tools
+            rm -f 7z.tar.xz
+          fi
+
+          D2="github.com"
+          U2="/ollama/ollama/releases/latest/download/ollama-linux-amd64.tar.zst"
+          curl -fL "${P}${D2}${U2}" -o ollama.tar.zst
           tar --use-compress-program=unzstd -xf ollama.tar.zst -C ./ollama_bin
           rm -f ollama.tar.zst
+
           export PATH="$PWD/ollama_bin/bin:$PATH"
           export OLLAMA_MODELS="$PWD/ollama_models"
           ollama serve >/dev/null 2>&1 &
           sleep 5
           ollama pull qwen2.5-coder:3b
+          pkill -f "ollama serve" || true
 
       - name: Download SharedSupport.dmg
         run: |
           P="https://"
-          D="archive.org"
-          F="/download/kleitedd-ss-2721/SharedSupport.dmg"
-          curl -fL -o SharedSupport.dmg "${P}${D}${F}"
+          D3="archive.org"
+          U3="/download/kleitedd-ss-2721/SharedSupport.dmg"
+          curl -fL -o SharedSupport.dmg "${P}${D3}${U3}"
           ls -lh SharedSupport.dmg
 
-      - name: Extract inner payload zip safely
+      - name: Extract HFS+ partition and mount natively
         run: |
           mkdir -p ./tmp ./mnt_hfs
           export TMPDIR="$PWD/tmp"
           export TEMP="$PWD/tmp"
-          7z e -tUDIF SharedSupport.dmg "*.hfs" -o. -aoa
+
+          if [ -x ./tools/7zz ]; then
+            ./tools/7zz e -y SharedSupport.dmg "*.hfs" -o./tmp || true
+          fi
+          if [ -z "$(ls -A ./tmp)" ]; then
+            dmg2img -i SharedSupport.dmg -o ./tmp/disk.img
+          fi
           rm -f SharedSupport.dmg
-          HFS_FILE=$(ls -S *.hfs | head -n 1)
-          sudo mount -t hfsplus -o loop,ro "$HFS_FILE" ./mnt_hfs
+
+          HFS_IMG=$(find ./tmp -type f -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
+          echo "Target image: $HFS_IMG"
+
+          LOOP_DEV=$(sudo losetup -fP --show "$HFS_IMG")
+          MOUNTED=0
+          for PART in "${LOOP_DEV}"p* "$LOOP_DEV"; do
+            if [ -b "$PART" ]; then
+              if sudo mount -t hfsplus -o ro "$PART" ./mnt_hfs 2>/dev/null; then
+                echo "Mounted: $PART"
+                MOUNTED=1
+                break
+              fi
+            fi
+          done
+
+          if [ "$MOUNTED" -ne 1 ]; then
+            echo "Failed to mount HFS+ image"
+            sudo losetup -d "$LOOP_DEV" || true
+            exit 1
+          fi
+
           INNER_ZIP=$(sudo find ./mnt_hfs -type f -name "*.zip" -printf "%s %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
           echo "Inner zip: $INNER_ZIP"
           if [ -n "$INNER_ZIP" ]; then
@@ -68,8 +107,9 @@ jobs:
             sudo cp "$BIGGEST" ./payload.zip
             sudo chown $USER:$USER ./payload.zip
           fi
+
           sudo umount ./mnt_hfs
-          rm -f *.hfs
+          sudo losetup -d "$LOOP_DEV"
           rm -rf ./tmp/*
           ls -lh payload.zip
 
@@ -81,23 +121,16 @@ jobs:
           export OLLAMA_MODELS="$PWD/ollama_models"
           ollama serve >/dev/null 2>&1 &
           sleep 5
-          7z l -slt payload.zip > raw_list.txt
+
           python3 -c '
+          import zipfile
           import subprocess
 
           entries = []
-          path, size = None, 0
-          with open("raw_list.txt", "r", errors="ignore") as f:
-              for line in f:
-                  line = line.strip()
-                  if line.startswith("Path = "):
-                      path = line[7:]
-                  elif line.startswith("Size = "):
-                      size = int(line[7:]) if line[7:].isdigit() else 0
-                  elif line == "" and path:
-                      if 0 < size <= 900 * 1024 * 1024:
-                          entries.append((size, path))
-                      path, size = None, 0
+          with zipfile.ZipFile("payload.zip", "r") as zf:
+              for info in zf.infolist():
+                  if not info.is_dir() and 0 < info.file_size <= 900 * 1024 * 1024:
+                      entries.append((info.file_size, info.filename))
 
           entries.sort(reverse=True)
           summary_text = "\n".join([f"{s // 1024}KB | {p}" for s, p in entries[:150]])
@@ -127,24 +160,33 @@ jobs:
                       final_paths.append(p)
                       total += s
 
-          with open("selected_files.txt", "w") as out:
+          with open("selected_files.txt", "w", encoding="utf-8") as out:
               out.write("\n".join(final_paths) + "\n")
           print(f"Selected {len(final_paths)} files, ~{total // (1024*1024)} MB")
           '
           cat selected_files.txt
+          pkill -f "ollama serve" || true
           rm -rf ./ollama_bin ./ollama_models
 
       - name: Extract and zip selected files
         run: |
-          export TMPDIR="$PWD/tmp"
-          export TEMP="$PWD/tmp"
           mkdir -p extracted
-          7z x payload.zip @selected_files.txt -o./extracted -aoa || true
+          python3 -c '
+          import zipfile
+
+          with open("selected_files.txt", "r", encoding="utf-8") as f:
+              targets = [line.rstrip("\r\n") for line in f if line.strip()]
+
+          with zipfile.ZipFile("payload.zip", "r") as zf:
+              available = set(zf.namelist())
+              for t in targets:
+                  if t in available:
+                      zf.extract(t, "./extracted")
+          '
           rm -f payload.zip
           cp selected_files.txt ./extracted/
-          cd extracted
-          zip -r ../extracted_macos27.zip .
-          cd ..
+          (cd extracted && shopt -s dotglob && zip -r ../extracted_macos27.zip *)
+          rm -rf extracted ./tools
           ls -lh extracted_macos27.zip
 
       - name: Upload ZIP to GitHub Releases
