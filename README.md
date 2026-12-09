@@ -1,1 +1,1 @@
-![Hpple HacOS LOGO](Ha)
+![Hpple HacOS LOGO](Hpple HacOS.svg)
