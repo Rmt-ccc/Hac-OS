@@ -1,0 +1,37 @@
+name: Upload macOS 27.2.1 IPSW to Internet Archive
+
+on: workflow_dispatch
+
+jobs:
+  upload-ipsw:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          temp-reserve-mb: 100
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Download UniversalMac_27.2.1_26B131_Restore.ipsw
+        run: |
+          P="https://"
+          SUB="updates"
+          D1="cdn-apple.com"
+          U1="/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/UniversalMac_27.2.1_26B131_Restore.ipsw"
+          curl -fL -A "Software Update (unknown version) CFNetwork/1408.0.4 Darwin/22.5.0" -O "${P}${SUB}.${D1}${U1}"
+          ls -lh UniversalMac_27.2.1_26B131_Restore.ipsw
+
+      - name: Upload to Internet Archive
+        env:
+          ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
+          SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
+        run: |
+          pip install internetarchive
+          mkdir -p ~/.config/internetarchive
+          printf "[s3]\naccess = %s\nsecret = %s\n" "$ACCESS_KEY" "$SECRET_KEY" > ~/.config/internetarchive/ia.ini
+          ia upload kleitedd-ipsw-2721 UniversalMac_27.2.1_26B131_Restore.ipsw --metadata="mediatype:software" --metadata="title:UniversalMac 27.2.1 (26B131) Restore IPSW"
